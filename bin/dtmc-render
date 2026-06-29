@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render a Claude Code session .jsonl into readable markdown.
 
-Usage: claude-lake-render <session.jsonl> [--tools] [-o out.md]
+Usage: dtmc-render <session.jsonl> [--tools] [-o out.md]
   --tools   include tool calls + tool results (capped per result)
 """
 import sys, os, json, argparse

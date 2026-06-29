@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
-# claude-lake — back up Claude Code history before its 30-day auto-cleanup deletes it.
+# dtmc — back up Claude Code history before its 30-day auto-cleanup deletes it.
 # Pulls transcripts + prompt history from this machine (and optional remote hosts)
 # into a day-by-day archive. Append-only: it only ever grows, never loses data.
 #
 # Usage:
-#   claude-lake sync                 # pull + archive (default)
-#   claude-lake render <file.jsonl>  # render a session to readable markdown
-#   claude-lake status               # show archive stats
+#   dtmc sync                 # pull + archive (default)
+#   dtmc render <file.jsonl>  # render a session to readable markdown
+#   dtmc status               # show archive stats
 #
-# Config (env or ~/.config/claude-lake/config):
-#   CLAUDE_LAKE        archive dir         (default ~/.claude-lake/data)
-#   CLAUDE_LAKE_HOSTS  remote ssh aliases  (default "" — local only; e.g. "pc spark")
+# Config (env or ~/.config/dtmc/config):
+#   DTMC        archive dir         (default ~/.dtmc/data)
+#   DTMC_HOSTS  remote ssh aliases  (default "" — local only; e.g. "pc spark")
 set -uo pipefail
 export PATH="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
 
-CONFIG="${CLAUDE_LAKE_CONFIG:-$HOME/.config/claude-lake/config}"
+CONFIG="${DTMC_CONFIG:-$HOME/.config/dtmc/config}"
 [ -f "$CONFIG" ] && . "$CONFIG"
-LAKE="${CLAUDE_LAKE:-$HOME/.claude-lake/data}"
-HOSTS="${CLAUDE_LAKE_HOSTS:-}"
+LAKE="${DTMC:-$HOME/.dtmc/data}"
+HOSTS="${DTMC_HOSTS:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ts(){ date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -105,7 +105,7 @@ status() {
 
 case "${1:-sync}" in
   sync)    sync ;;
-  render)  shift; exec python3 "$HERE/claude-lake-render" "$@" ;;
+  render)  shift; exec python3 "$HERE/dtmc-render" "$@" ;;
   status)  status ;;
-  *) echo "usage: claude-lake [sync|render <file.jsonl> [--tools]|status]"; exit 1 ;;
+  *) echo "usage: dtmc [sync|render <file.jsonl> [--tools]|status]"; exit 1 ;;
 esac
