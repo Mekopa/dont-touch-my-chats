@@ -1,0 +1,7 @@
+# Never commit archived history or logs — this repo is the tool, not the data.
+*.jsonl
+/data/
+_sync/
+*.log
+.DS_Store
+__pycache__/

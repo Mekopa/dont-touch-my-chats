@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# claude-lake — back up Claude Code history before its 30-day auto-cleanup deletes it.
+# Pulls transcripts + prompt history from this machine (and optional remote hosts)
+# into a day-by-day archive. Append-only: it only ever grows, never loses data.
+#
+# Usage:
+#   claude-lake sync                 # pull + archive (default)
+#   claude-lake render <file.jsonl>  # render a session to readable markdown
+#   claude-lake status               # show archive stats
+#
+# Config (env or ~/.config/claude-lake/config):
+#   CLAUDE_LAKE        archive dir         (default ~/.claude-lake/data)
+#   CLAUDE_LAKE_HOSTS  remote ssh aliases  (default "" — local only; e.g. "pc spark")
+set -uo pipefail
+export PATH="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
+
+CONFIG="${CLAUDE_LAKE_CONFIG:-$HOME/.config/claude-lake/config}"
+[ -f "$CONFIG" ] && . "$CONFIG"
+LAKE="${CLAUDE_LAKE:-$HOME/.claude-lake/data}"
+HOSTS="${CLAUDE_LAKE_HOSTS:-}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ts(){ date '+%Y-%m-%d %H:%M:%S'; }
+
+sync() {
+  mkdir -p "$LAKE/_sync"
+  local LOG="$LAKE/_sync/sync.log"
+  local STAGE; STAGE="$(mktemp -d)"; trap 'rm -rf "$STAGE"' RETURN
+  echo "$(ts) --- sync start ---" >>"$LOG"
+
+  for h in $HOSTS; do
+    if rsync -a -e "ssh -o ConnectTimeout=10 -o BatchMode=yes" "$h:.claude/projects/" "$STAGE/$h-projects/" 2>/dev/null; then
+      scp -o ConnectTimeout=10 -o BatchMode=yes "$h:.claude/history.jsonl" "$STAGE/$h-history.jsonl" 2>/dev/null || true
+      echo "$(ts) pulled $h" >>"$LOG"
+    else
+      echo "$(ts) $h UNREACHABLE (skipped)" >>"$LOG"
+    fi
+  done
+
+  LAKE="$LAKE" STAGE="$STAGE" HOSTS="$HOSTS" python3 - <<'PY' | tee -a "$LOG"
+import os, json, glob, shutil, datetime
+from collections import defaultdict
+lake=os.environ['LAKE']; stage=os.environ['STAGE']; hosts=os.environ['HOSTS'].split()
+
+# transcripts: this machine + each remote -> lake/<start-date>/<host>-<id>.jsonl
+tsrc={'local':os.path.expanduser('~/.claude/projects')}
+for h in hosts: tsrc[h]=os.path.join(stage,f'{h}-projects')
+def sdate(p):
+    try:
+        with open(p,errors='ignore') as f:
+            for _ in range(120):
+                l=f.readline()
+                if not l: break
+                try:o=json.loads(l)
+                except:continue
+                t=o.get('timestamp') or o.get('time')
+                if t: return str(t)[:10]
+    except: pass
+    return datetime.date.fromtimestamp(os.path.getmtime(p)).isoformat()
+new=0
+for m,root in tsrc.items():
+    if not os.path.isdir(root): continue
+    for jf in glob.glob(os.path.join(root,'**','*.jsonl'),recursive=True):
+        d=sdate(jf); dd=os.path.join(lake,d); os.makedirs(dd,exist_ok=True)
+        dst=os.path.join(dd,f'{m}-{os.path.basename(jf)}')
+        # append-only transcripts only grow — overwrite only if source is larger,
+        # so a truncated/corrupt source can never shrink the archived copy.
+        if (not os.path.exists(dst)) or os.path.getsize(jf)>os.path.getsize(dst):
+            shutil.copy2(jf,dst); new+=1
+
+# prompt history (survives Claude's cleanup) -> prompts-<host>.md per day
+hsrc={'local':os.path.expanduser('~/.claude/history.jsonl')}
+for h in hosts: hsrc[h]=os.path.join(stage,f'{h}-history.jsonl')
+buckets=defaultdict(list); pc=0
+for m,path in hsrc.items():
+    if not os.path.isfile(path): continue
+    for l in open(path,errors='ignore'):
+        try:o=json.loads(l)
+        except:continue
+        t=o.get('timestamp')
+        if not t: continue
+        dt=datetime.datetime.fromtimestamp(int(t)/1000)
+        proj=os.path.basename(str(o.get('project') or '').rstrip('/'))
+        buckets[(dt.strftime('%Y-%m-%d'),m)].append((dt.strftime('%H:%M'),proj,' '.join((o.get('display') or '').split())))
+        pc+=1
+for (d,m),items in buckets.items():
+    items.sort(); dd=os.path.join(lake,d); os.makedirs(dd,exist_ok=True)
+    out=[f"# Prompts — {m} — {d}","","_Recovered from history.jsonl. Queries only; full answers are gone past Claude's 30-day cleanup._",""]
+    out+=[f"- `{hm}` · {pr} · {p}" for hm,pr,p in items if p]
+    open(os.path.join(dd,f'prompts-{m}.md'),'w').write("\n".join(out)+"\n")
+days=[x for x in os.listdir(lake) if x[:2]=='20']
+print(f"transcripts new/updated: {new} | prompts indexed: {pc} | days archived: {len(days)}")
+PY
+  echo "$(ts) --- sync done ---" >>"$LOG"
+}
+
+status() {
+  local days; days=$(find "$LAKE" -maxdepth 1 -type d -name '20*' 2>/dev/null | wc -l | tr -d ' ')
+  local tx; tx=$(find "$LAKE" -name '*.jsonl' 2>/dev/null | wc -l | tr -d ' ')
+  echo "archive : $LAKE"
+  echo "days    : $days"
+  echo "sessions: $tx"
+  echo "size    : $(du -sh "$LAKE" 2>/dev/null | cut -f1)"
+  echo "hosts   : local${HOSTS:+ $HOSTS}"
+}
+
+case "${1:-sync}" in
+  sync)    sync ;;
+  render)  shift; exec python3 "$HERE/claude-lake-render" "$@" ;;
+  status)  status ;;
+  *) echo "usage: claude-lake [sync|render <file.jsonl> [--tools]|status]"; exit 1 ;;
+esac

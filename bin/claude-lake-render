@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Render a Claude Code session .jsonl into readable markdown.
+
+Usage: claude-lake-render <session.jsonl> [--tools] [-o out.md]
+  --tools   include tool calls + tool results (capped per result)
+"""
+import sys, os, json, argparse
+
+CAP = 8000
+
+def render_content(c, tools):
+    if isinstance(c, str):
+        return c
+    parts = []
+    for b in (c or []):
+        if not isinstance(b, dict):
+            continue
+        t = b.get("type")
+        if t == "text":
+            parts.append(b.get("text", ""))
+        elif t == "tool_use" and tools:
+            inp = json.dumps(b.get("input", {}), ensure_ascii=False)
+            parts.append(f"**[tool → {b.get('name','')}]** `{inp[:600]}`")
+        elif t == "tool_result" and tools:
+            rc = b.get("content", "")
+            if isinstance(rc, list):
+                rc = "\n".join(x.get("text", "") for x in rc if isinstance(x, dict))
+            rc = str(rc)
+            if len(rc) > CAP:
+                rc = rc[:CAP] + f"\n…[+{len(rc)-CAP} chars truncated]"
+            parts.append(f"**[tool result]**\n```\n{rc}\n```")
+    return "\n\n".join(p for p in parts if p)
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("file")
+    ap.add_argument("--tools", action="store_true")
+    ap.add_argument("-o", "--out")
+    a = ap.parse_args()
+    out = a.out or os.path.splitext(a.file)[0] + ".md"
+    lines = [f"# {os.path.basename(a.file)}\n"]
+    with open(a.file, errors="ignore") as f:
+        for l in f:
+            try:
+                o = json.loads(l)
+            except Exception:
+                continue
+            if o.get("type") in ("user", "assistant") and isinstance(o.get("message"), dict):
+                m = o["message"]
+                txt = render_content(m.get("content", ""), a.tools)
+                if txt.strip():
+                    lines.append(f"\n## {m.get('role')}\n\n{txt.strip()}\n")
+    with open(out, "w") as f:
+        f.write("\n".join(lines))
+    print(out)
+
+if __name__ == "__main__":
+    main()
